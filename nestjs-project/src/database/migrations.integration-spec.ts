@@ -37,6 +37,11 @@ describe('Database migrations (integration)', () => {
       ),
       dataSource.query(`DROP TABLE IF EXISTS "migrations" CASCADE`),
     ]);
+    // O enum sobrevive ao DROP TABLE; sem removê-lo, reaplicar as migrations
+    // falha em qualquer banco que já tenha sido migrado.
+    await dataSource.query(
+      'DROP TYPE IF EXISTS "public"."verification_tokens_type_enum"',
+    );
   });
 
   afterAll(async () => {
