@@ -1,7 +1,7 @@
 ---
 kind: phase
 name: phase-03-videos
-status: dirty
+status: clean
 issue_count: 0
 sources_mtime:
   docs/phases/phase-03-videos/context.md: "2026-12-15T15:00:51-03:00"
