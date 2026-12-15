@@ -56,6 +56,7 @@ _Subprojects in scope:_
 **Recommendation:** Option A (BullMQ + Redis) — it has the official NestJS integration and built-in retry/backoff/job-id idempotency that the failure handling in TD-09 needs; the cost is one extra container. pg-boss is a valid zero-infra alternative if the user prefers fewer services.
 
 **Decision:** A (accepted as recommended)
+**Libraries:** `@nestjs/bullmq`, `bullmq`
 
 ---
 
@@ -87,6 +88,9 @@ _Subprojects in scope:_
 **Recommendation:** Option A — it keeps the 10GB off the API and gives resume for free from the storage's own part ledger. Suggested parameters (limits, to confirm): part size 64 MiB (160 parts for 10 GiB, far below the 10,000-part S3 limit and above the 5 MiB minimum), maximum file size `10 GiB` configured through env, declared size recorded at `initiate` and verified with `HeadObject` after completion.
 
 **Decision:** A (accepted as recommended)
+
+**Revisions:**
+- 2026-12-15 — Parameters fixed: maximum file size 10 GiB (10,737,418,240 bytes), part size 64 MiB, presigned part-URL expiry 1 hour. Rationale: the plan bullet says "10GB" without a unit; values confirmed by the user in /plan-resolve (AMB-1).
 
 ---
 
@@ -144,6 +148,7 @@ _Subprojects in scope:_
 **Recommendation:** Option A — it preserves the MinIO decision from the plan with a verified pull; the pinned tag and the exact multipart/`ListParts`/`Range` behaviour are confirmed by real integration tests in the storage SI. Option B is the fallback if the fork becomes unavailable.
 
 **Decision:** A (accepted as recommended)
+**Libraries:** `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`
 
 ---
 
@@ -295,6 +300,9 @@ _Subprojects in scope:_
 
 **Decision:** A (accepted as recommended)
 
+**Revisions:**
+- 2026-12-15 — Retry policy fixed: 3 attempts with exponential backoff. Rationale: values were left as "e.g." in the recommendation; confirmed by the user in /plan-resolve (AMB-1).
+
 ---
 
 ## TD-10: Streaming and Download Delivery
@@ -326,6 +334,9 @@ _Subprojects in scope:_
 
 **Decision:** A (accepted as recommended)
 
+**Revisions:**
+- 2026-12-15 — Stream and download routes return 200 with a JSON body {url, expiresAt} (no 302 redirect); presigned GET URL expiry 1 hour. Rationale: a redirect could be re-hit on every player seek and hit the throttler; confirmed by the user in /plan-resolve (AMB-3, AMB-1).
+
 ---
 
 ## TD-11: Rate-Limit Policy for Upload and Streaming Endpoints
@@ -353,6 +364,10 @@ _Subprojects in scope:_
 **Recommendation:** Option B — video routes get an explicit, higher, configurable limit instead of being unprotected; the value is defined in the plan. Option A is acceptable if a simpler path is preferred.
 
 **Decision:** B (accepted as recommended)
+**Libraries:** `@nestjs/throttler`
+
+**Revisions:**
+- 2026-12-15 — Video routes limit fixed: 60 requests per 60 s per client (named throttler, configurable through env). Rationale: value was left to the plan; confirmed by the user in /plan-resolve (AMB-1).
 
 ---
 

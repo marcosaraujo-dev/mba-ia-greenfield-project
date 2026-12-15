@@ -3,7 +3,8 @@ kind: phase
 name: phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-12-14T18:19:07-03:00"
-  docs/decisions/technical-decisions-phase-03-videos.md: "2026-12-15T11:37:31-03:00"
+  docs/decisions/technical-decisions-phase-03-videos.md: "2026-12-15T14:59:57-03:00"
+  docs/phases/phase-03-videos/library-refs.md: "2026-12-15T15:00:26-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-12-14T18:19:07-03:00"
   docs/phases/phase-02-auth/context.md: "2026-12-14T18:19:07-03:00"
   docs/phases/phase-02-auth-frontend/context.md: "2026-12-14T18:19:07-03:00"
@@ -47,17 +48,21 @@ sources_mtime:
 
 | Ref | Source | Scope | Topic | Status | Decision | Libraries |
 |-----|--------|-------|-------|--------|----------|-----------|
-| phase-03-videos/TD-01 | phase | Backend | Background Queue Technology | decided | A | — |
+| phase-03-videos/TD-01 | phase | Backend | Background Queue Technology | decided | A | @nestjs/bullmq, bullmq |
 | phase-03-videos/TD-02 | phase | Cross-layer | Large-File Upload Protocol (up to 10GB) and Resumability | decided | A | — |
+|     └─ Last revision: 2026-12-15 — Parameters fixed: maximum file size 10 GiB (10,737,418,240 bytes), part size 64 MiB… | | | | | | |
 | phase-03-videos/TD-03 | phase | Backend | Processing Trigger After Upload | decided | A | — |
-| phase-03-videos/TD-04 | phase | Backend | Object Storage Server and Client Library | decided | A | — |
+| phase-03-videos/TD-04 | phase | Backend | Object Storage Server and Client Library | decided | A | @aws-sdk/client-s3, @aws-sdk/s3-request-presigner |
 | phase-03-videos/TD-05 | phase | Cross-layer | Storage Endpoints — Internal vs. Public (Presigned URL Host) | decided | A | — |
 | phase-03-videos/TD-06 | phase | Backend | Worker Process Topology | decided | A | — |
 | phase-03-videos/TD-07 | phase | Backend | Media Metadata Extraction and Thumbnail Generation | decided | A | — |
 | phase-03-videos/TD-08 | phase | Backend | Unique Public Identifier (URL) per Video | decided | A | — |
 | phase-03-videos/TD-09 | phase | Backend | Video Status Lifecycle and Failure Handling | decided | A | — |
+|     └─ Last revision: 2026-12-15 — Retry policy fixed: 3 attempts with exponential backoff | | | | | | |
 | phase-03-videos/TD-10 | phase | Backend | Streaming and Download Delivery | decided | A | — |
-| phase-03-videos/TD-11 | phase | Backend | Rate-Limit Policy for Upload and Streaming Endpoints | decided | B | — |
+|     └─ Last revision: 2026-12-15 — Stream and download routes return 200 with a JSON body {url, expiresAt} (no 302 r… | | | | | | |
+| phase-03-videos/TD-11 | phase | Backend | Rate-Limit Policy for Upload and Streaming Endpoints | decided | B | @nestjs/throttler |
+|     └─ Last revision: 2026-12-15 — Video routes limit fixed: 60 requests per 60 s per client (named throttler, confi… | | | | | | |
 | phase-03-videos/TD-12 | phase | Backend | Access Rule for Video Metadata, Stream and Download in Phase 03 | decided | A | — |
 
 _Source files:_
@@ -83,12 +88,15 @@ _Source files:_
 ### phase-03-videos/TD-01
 
 **Recommendation:** it has the official NestJS integration and built-in retry/backoff/job-id idempotency that the failure handling in TD-09 needs; the cost is one extra container. pg-boss is a valid zero-infra alternative if the user prefers fewer services.
-**Libraries:** —
+**Libraries:** `@nestjs/bullmq`, `bullmq`
 
 ### phase-03-videos/TD-02
 
 **Recommendation:** it keeps the 10GB off the API and gives resume for free from the storage's own part ledger. Suggested parameters (limits, to confirm): part size 64 MiB (160 parts for 10 GiB, far below the 10,000-part S3 limit and above the 5 MiB minimum), maximum file size `10 GiB` configured through env, declared size recorded at `initiate` and verified with `HeadObject` after completion.
 **Libraries:** —
+
+**Revisions:**
+- 2026-12-15 — Parameters fixed: maximum file size 10 GiB (10,737,418,240 bytes), part size 64 MiB, presigned part-URL expiry 1 hour. Rationale: the plan bullet says "10GB" without a unit; values confirmed by the user in /plan-resolve (AMB-1).
 
 ### phase-03-videos/TD-03
 
@@ -98,7 +106,7 @@ _Source files:_
 ### phase-03-videos/TD-04
 
 **Recommendation:** it preserves the MinIO decision from the plan with a verified pull; the pinned tag and the exact multipart/`ListParts`/`Range` behaviour are confirmed by real integration tests in the storage SI. Option B is the fallback if the fork becomes unavailable.
-**Libraries:** —
+**Libraries:** `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`
 
 ### phase-03-videos/TD-05
 
@@ -125,15 +133,24 @@ _Source files:_
 **Recommendation:** it matches the plan's wording with the smallest model and leaves publication to Phase 04; the lifecycle and retry numbers (e.g. 3 attempts, exponential backoff) are recorded in the plan. Enqueue and DB update are not atomic (Redis vs PostgreSQL), so the `complete` transition is ordered so that a failed enqueue leaves the video retryable.
 **Libraries:** —
 
+**Revisions:**
+- 2026-12-15 — Retry policy fixed: 3 attempts with exponential backoff. Rationale: values were left as "e.g." in the recommendation; confirmed by the user in /plan-resolve (AMB-1).
+
 ### phase-03-videos/TD-10
 
 **Recommendation:** range support comes from the storage itself, the API stays out of the data path, and the authorization decision (TD-12) stays in the API. Streaming and download are verified with real `Range` requests expecting `206`.
 **Libraries:** —
 
+**Revisions:**
+- 2026-12-15 — Stream and download routes return 200 with a JSON body {url, expiresAt} (no 302 redirect); presigned GET URL expiry 1 hour. Rationale: a redirect could be re-hit on every player seek and hit the throttler; confirmed by the user in /plan-resolve (AMB-3, AMB-1).
+
 ### phase-03-videos/TD-11
 
 **Recommendation:** video routes get an explicit, higher, configurable limit instead of being unprotected; the value is defined in the plan. Option A is acceptable if a simpler path is preferred.
-**Libraries:** —
+**Libraries:** `@nestjs/throttler`
+
+**Revisions:**
+- 2026-12-15 — Video routes limit fixed: 60 requests per 60 s per client (named throttler, configurable through env). Rationale: value was left to the plan; confirmed by the user in /plan-resolve (AMB-1).
 
 ### phase-03-videos/TD-12
 
@@ -275,7 +292,9 @@ _No screen inventory — UI↔API sync deferred. Run /screen-inventory 3 and the
 
 ## Non-UI / Deferred Capabilities
 
-_None._
+| Capability | Status | Rationale | TD refs |
+|-----------|--------|-----------|---------|
+| Limpeza automática de uploads e rascunhos abandonados (expiração de multipart e de drafts) | deferred | Fora do escopo da Fase 03: apenas o endpoint de abort; limitação conhecida (AMB-2) | phase-03-videos/TD-02, phase-03-videos/TD-09 |
 
 ## Testing Requirements
 
