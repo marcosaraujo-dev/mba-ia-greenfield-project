@@ -6,6 +6,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import authConfig from '../config/auth.config';
+import videosConfig from '../config/videos.config';
 import { MailModule } from '../mail/mail.module';
 import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
@@ -26,7 +27,17 @@ import { VerificationToken } from './entities/verification-token.entity';
       }),
     }),
     TypeOrmModule.forFeature([RefreshToken, VerificationToken]),
-    ThrottlerModule.forRoot([{ ttl: 60000, limit: 10 }]),
+    ThrottlerModule.forRootAsync({
+      inject: [videosConfig.KEY],
+      useFactory: (cfg: ConfigType<typeof videosConfig>) => [
+        { name: 'default', ttl: 60000, limit: 10 },
+        {
+          name: 'videos',
+          ttl: cfg.throttleTtlSeconds * 1000,
+          limit: cfg.throttleLimit,
+        },
+      ],
+    }),
   ],
   controllers: [AuthController],
   providers: [
