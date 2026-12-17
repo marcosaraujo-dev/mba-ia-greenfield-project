@@ -20,7 +20,11 @@ import {
   VideoUploadNotActiveException,
 } from '../common/exceptions/domain.exception';
 import videosConfig from '../config/videos.config';
-import { isNoSuchUpload, StorageService } from '../storage/storage.service';
+import {
+  isNoSuchUpload,
+  isObjectNotFound,
+  StorageService,
+} from '../storage/storage.service';
 import {
   PROCESS_VIDEO_JOB,
   processVideoJobId,
@@ -103,7 +107,7 @@ export class VideosService {
         { upload_id: draft.upload_id },
       );
     } catch (error) {
-      await this.videos.delete({ id: draft.id });
+      await this.discardDraft(draft);
       throw error;
     }
 
@@ -115,12 +119,29 @@ export class VideosService {
     };
   }
 
+  /** Remove o rascunho e o multipart já aberto (se houver), sem mascarar o erro original. */
+  private async discardDraft(draft: Video): Promise<void> {
+    if (draft.upload_id) {
+      await this.storage
+        .abortMultipartUpload(draft.storage_key, draft.upload_id)
+        .catch(() => undefined);
+    }
+    await this.videos.delete({ id: draft.id });
+  }
+
   async getUploadState(userId: string, publicId: string): Promise<UploadState> {
     const video = await this.findActiveDraft(publicId, userId);
-    const parts = await this.storage.listParts(
-      video.storage_key,
-      video.upload_id as string,
-    );
+    let parts: Array<{ partNumber: number; size: number }>;
+    try {
+      parts = await this.storage.listParts(
+        video.storage_key,
+        video.upload_id as string,
+      );
+    } catch (error) {
+      // multipart já concluído numa tentativa de complete que não gravou o status
+      if (isNoSuchUpload(error)) throw new VideoUploadNotActiveException();
+      throw error;
+    }
     return {
       ...this.uploadPlan(video),
       uploadedParts: parts
@@ -233,11 +254,18 @@ export class VideosService {
     const video = await this.findActiveDraft(publicId, userId);
     await this.finishMultipart(video);
     await this.verifyStoredSize(video);
-    await this.enqueueProcessing(video.id);
+    // PROCESSING antes do job: o worker nunca vê o vídeo ainda em DRAFT
     await this.videos.update(
       { id: video.id },
-      { status: VideoStatus.PROCESSING, upload_id: null },
+      { status: VideoStatus.PROCESSING },
     );
+    try {
+      await this.enqueueProcessing(video.id);
+    } catch (error) {
+      await this.videos.update({ id: video.id }, { status: VideoStatus.DRAFT });
+      throw error;
+    }
+    await this.videos.update({ id: video.id }, { upload_id: null });
     return { publicId: video.public_id, status: VideoStatus.PROCESSING };
   }
 
@@ -262,21 +290,25 @@ export class VideosService {
     video: Video,
     parts: Array<{ partNumber: number; size: number }>,
   ): void {
-    const { totalParts } = this.uploadPlan(video);
-    const numbers = new Set(parts.map((p) => p.partNumber));
+    const { totalParts, partSize } = this.uploadPlan(video);
+    const sizes = new Map(parts.map((p) => [p.partNumber, p.size]));
+    const lastSize = video.size_bytes - partSize * (totalParts - 1);
     const covered =
-      numbers.size === totalParts &&
-      Array.from({ length: totalParts }, (_, i) => i + 1).every((n) =>
-        numbers.has(n),
+      sizes.size === totalParts &&
+      Array.from({ length: totalParts }, (_, i) => i + 1).every(
+        (n) => sizes.get(n) === (n < totalParts ? partSize : lastSize),
       );
-    const total = parts.reduce((sum, p) => sum + p.size, 0);
-    if (!covered || total !== video.size_bytes) {
-      throw new VideoUploadIncompleteException();
-    }
+    if (!covered) throw new VideoUploadIncompleteException();
   }
 
   private async verifyStoredSize(video: Video): Promise<void> {
-    const { contentLength } = await this.storage.headObject(video.storage_key);
+    let contentLength: number;
+    try {
+      ({ contentLength } = await this.storage.headObject(video.storage_key));
+    } catch (error) {
+      if (isObjectNotFound(error)) throw new VideoUploadIncompleteException();
+      throw error;
+    }
     if (contentLength === video.size_bytes) return;
     await this.videos.update(
       { id: video.id },

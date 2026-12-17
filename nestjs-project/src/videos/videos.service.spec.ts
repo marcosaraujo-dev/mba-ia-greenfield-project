@@ -132,6 +132,16 @@ describe('VideosService', () => {
       },
     );
 
+    it('getUploadState should answer 409 when the multipart was already completed', async () => {
+      storage.listParts.mockRejectedValue(
+        Object.assign(new Error('x'), { name: 'NoSuchUpload' }),
+      );
+
+      await expect(service.getUploadState('u1', 'abc')).rejects.toMatchObject({
+        errorCode: 'VIDEO_UPLOAD_NOT_ACTIVE',
+      });
+    });
+
     it('getUploadState should return parts sorted by partNumber', async () => {
       videoRepo.findOne.mockResolvedValue(draft());
       storage.listParts.mockResolvedValue([
@@ -375,10 +385,55 @@ describe('VideosService', () => {
         { videoId: 'v1' },
         { jobId: 'process-video-v1' },
       );
-      expect(videoRepo.update).toHaveBeenCalledWith(
+      expect(videoRepo.update).toHaveBeenNthCalledWith(
+        1,
         { id: 'v1' },
-        { status: 'processing', upload_id: null },
+        { status: 'processing' },
       );
+      expect(videoRepo.update).toHaveBeenNthCalledWith(
+        2,
+        { id: 'v1' },
+        { upload_id: null },
+      );
+    });
+
+    it('should mark processing before enqueueing the job', async () => {
+      const order: string[] = [];
+      videoRepo.update.mockImplementation(() => {
+        order.push('update');
+        return Promise.resolve({});
+      });
+      queue.add.mockImplementation(() => {
+        order.push('enqueue');
+        return Promise.resolve({});
+      });
+
+      await service.completeUpload('u1', 'abc');
+
+      expect(order.slice(0, 2)).toEqual(['update', 'enqueue']);
+    });
+
+    it('should reject parts whose sizes differ from the plan even if the sum matches', async () => {
+      storage.listParts.mockResolvedValue([
+        { partNumber: 1, size: 1_000_000, etag: 'a' },
+        { partNumber: 2, size: 133_108_864, etag: 'b' },
+        { partNumber: 3, size: 15_891_136, etag: 'c' },
+      ]);
+
+      await expect(service.completeUpload('u1', 'abc')).rejects.toMatchObject({
+        errorCode: 'VIDEO_UPLOAD_INCOMPLETE',
+      });
+      expect(storage.completeMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('should map a missing stored object to VIDEO_UPLOAD_INCOMPLETE', async () => {
+      storage.headObject.mockRejectedValue(
+        Object.assign(new Error('x'), { name: 'NotFound' }),
+      );
+
+      await expect(service.completeUpload('u1', 'abc')).rejects.toMatchObject({
+        errorCode: 'VIDEO_UPLOAD_INCOMPLETE',
+      });
     });
 
     it('should reject when parts are missing', async () => {
@@ -415,14 +470,21 @@ describe('VideosService', () => {
       expect(queue.add).not.toHaveBeenCalled();
     });
 
-    it('should keep the draft when the enqueue fails', async () => {
+    it('should revert to draft when the enqueue fails', async () => {
       queue.add.mockRejectedValue(new Error('redis down'));
 
       await expect(service.completeUpload('u1', 'abc')).rejects.toMatchObject({
         errorCode: 'VIDEO_ENQUEUE_FAILED',
         httpStatus: 503,
       });
-      expect(videoRepo.update).not.toHaveBeenCalled();
+      expect(videoRepo.update).toHaveBeenLastCalledWith(
+        { id: 'v1' },
+        { status: 'draft' },
+      );
+      expect(videoRepo.update).not.toHaveBeenCalledWith(
+        { id: 'v1' },
+        { upload_id: null },
+      );
     });
 
     it('should resume after NoSuchUpload using the existing object', async () => {
@@ -521,6 +583,16 @@ describe('VideosService', () => {
         'boom',
       );
       expect(videoRepo.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('should abort the opened multipart when persisting the upload_id fails', async () => {
+      videoRepo.update.mockRejectedValue(new Error('db down'));
+
+      await expect(service.initiateUpload('u1', dto(10))).rejects.toThrow(
+        'db down',
+      );
+      expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(1);
+      expect(videoRepo.delete).toHaveBeenCalled();
     });
 
     it('should remove the draft when the multipart cannot be opened', async () => {

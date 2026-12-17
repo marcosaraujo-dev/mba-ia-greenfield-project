@@ -31,6 +31,11 @@ export function isNoSuchUpload(error: unknown): boolean {
   return (error as { name?: string } | null)?.name === 'NoSuchUpload';
 }
 
+export function isObjectNotFound(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'NotFound' || name === 'NoSuchKey';
+}
+
 @Injectable()
 export class StorageService implements OnModuleInit {
   constructor(
