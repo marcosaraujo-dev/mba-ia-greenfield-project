@@ -128,4 +128,59 @@ describe('exportSpec (integration)', () => {
       }
     }
   });
+
+  describe('video routes', () => {
+    const VIDEO_ROUTES = [
+      { path: '/videos', method: 'post' },
+      { path: '/videos/{publicId}', method: 'get' },
+      { path: '/videos/{publicId}/upload', method: 'get' },
+      { path: '/videos/{publicId}/upload', method: 'delete' },
+      { path: '/videos/{publicId}/upload/part-urls', method: 'post' },
+      { path: '/videos/{publicId}/upload/complete', method: 'post' },
+      { path: '/videos/{publicId}/stream', method: 'get' },
+      { path: '/videos/{publicId}/download', method: 'get' },
+    ];
+
+    it('lists every video route', () => {
+      const paths = document.paths as Record<
+        string,
+        Record<string, Record<string, unknown>>
+      >;
+      for (const { path, method } of VIDEO_ROUTES) {
+        expect(paths[path]?.[method]).toBeDefined();
+      }
+    });
+
+    it('requires the access-token on every video route', () => {
+      const paths = document.paths as Record<
+        string,
+        Record<string, Record<string, unknown>>
+      >;
+      for (const { path, method } of VIDEO_ROUTES) {
+        const security = paths[path][method].security as Array<
+          Record<string, unknown>
+        >;
+        expect(security.some((req) => 'access-token' in req)).toBe(true);
+      }
+    });
+
+    it('documents the error responses with the ApiErrorEnvelope schema', () => {
+      const paths = document.paths as Record<
+        string,
+        Record<string, Record<string, Record<string, unknown>>>
+      >;
+      const ref = '#/components/schemas/ApiErrorEnvelope';
+      for (const { path, method } of VIDEO_ROUTES) {
+        const responses = paths[path][method].responses as Record<
+          string,
+          { content?: Record<string, { schema?: { $ref?: string } }> }
+        >;
+        for (const code of ['401', '429']) {
+          expect(
+            responses[code]?.content?.['application/json']?.schema?.$ref,
+          ).toBe(ref);
+        }
+      }
+    });
+  });
 });

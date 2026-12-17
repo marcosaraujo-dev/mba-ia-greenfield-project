@@ -48,3 +48,69 @@ export class TokenReuseDetectedException extends DomainException {
     );
   }
 }
+
+export class VideoNotFoundException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_FOUND', 404, 'Video not found');
+  }
+}
+
+export class ChannelNotFoundException extends DomainException {
+  constructor() {
+    super('CHANNEL_NOT_FOUND', 404, 'Channel not found for the user');
+  }
+}
+
+export class VideoFileTooLargeException extends DomainException {
+  constructor() {
+    super('VIDEO_FILE_TOO_LARGE', 413, 'Video file exceeds the maximum size');
+  }
+}
+
+export class VideoInvalidPartNumberException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_INVALID_PART_NUMBER',
+      400,
+      'Part number is greater than the total number of parts',
+    );
+  }
+}
+
+export class VideoUploadNotActiveException extends DomainException {
+  constructor() {
+    super('VIDEO_UPLOAD_NOT_ACTIVE', 409, 'Video upload is not active');
+  }
+}
+
+export class VideoUploadIncompleteException extends DomainException {
+  constructor() {
+    super('VIDEO_UPLOAD_INCOMPLETE', 409, 'Video upload is incomplete');
+  }
+}
+
+export class VideoSizeMismatchException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_SIZE_MISMATCH',
+      422,
+      'Stored video size differs from the declared size',
+    );
+  }
+}
+
+export class VideoNotReadyException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_READY', 409, 'Video is not ready');
+  }
+}
+
+export class VideoEnqueueFailedException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_ENQUEUE_FAILED',
+      503,
+      'Video processing job could not be enqueued',
+    );
+  }
+}
