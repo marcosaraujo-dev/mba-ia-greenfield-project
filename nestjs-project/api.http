@@ -118,3 +118,65 @@ Content-Type: {{contentType}}
   "token": "{{resetToken}}",
   "new_password": "new-password123"
 }
+
+
+###
+# ─────────────────────────────────────────────
+# VÍDEOS (fase 03) — todas as rotas exigem Bearer e são restritas ao dono
+# Fluxo: iniciar → URLs das partes → PUT direto no storage → complete → consultar
+# O PUT das partes vai para o MinIO (host público), não para a API.
+# ─────────────────────────────────────────────
+
+@videoPublicId = {{initiateUpload.response.body.$.publicId}}
+
+### 1. Iniciar upload — cria o rascunho e abre o multipart (partSize 64 MiB)
+# @name initiateUpload
+POST {{baseUrl}}/videos
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "filename": "aula.mp4",
+  "contentType": "video/mp4",
+  "sizeBytes": 150000000
+}
+
+### 2. Estado do upload — partes já gravadas (para retomar)
+GET {{baseUrl}}/videos/{{videoPublicId}}/upload
+Authorization: Bearer {{accessToken}}
+
+### 3. URLs presignadas das partes (válidas por 1 h)
+# @name partUrls
+POST {{baseUrl}}/videos/{{videoPublicId}}/upload/part-urls
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "partNumbers": [1, 2, 3]
+}
+
+### 4. Enviar uma parte — cole a URL da parte 1 retornada acima (corpo = bytes da parte)
+# PUT <url presignada da parte>
+# Content-Type: application/octet-stream
+# < ./parte-1.bin
+
+### 5. Concluir o upload — confere tamanho e enfileira o processamento (202)
+POST {{baseUrl}}/videos/{{videoPublicId}}/upload/complete
+Authorization: Bearer {{accessToken}}
+
+### 6. Consultar vídeo — repita enquanto status = processing até ready/error
+GET {{baseUrl}}/videos/{{videoPublicId}}
+Authorization: Bearer {{accessToken}}
+
+### 7. URL de reprodução (stream) — o storage atende Range (206)
+GET {{baseUrl}}/videos/{{videoPublicId}}/stream
+Authorization: Bearer {{accessToken}}
+
+### 8. URL de download — a resposta traz Content-Disposition: attachment
+GET {{baseUrl}}/videos/{{videoPublicId}}/download
+Authorization: Bearer {{accessToken}}
+
+### 9. Abortar upload — descarta as partes e remove o rascunho (204)
+DELETE {{baseUrl}}/videos/{{videoPublicId}}/upload
+Authorization: Bearer {{accessToken}}
+
