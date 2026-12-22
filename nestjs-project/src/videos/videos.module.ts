@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Category } from '../categories/entities/category.entity';
 import { Channel } from '../channels/entities/channel.entity';
 import videosConfig from '../config/videos.config';
 import { QueueModule } from '../queue/queue.module';
@@ -12,7 +13,7 @@ import { VideosService } from './videos.service';
 @Module({
   imports: [
     ConfigModule.forFeature(videosConfig),
-    TypeOrmModule.forFeature([Video, Channel]),
+    TypeOrmModule.forFeature([Video, Channel, Category]),
     StorageModule,
     QueueModule,
   ],

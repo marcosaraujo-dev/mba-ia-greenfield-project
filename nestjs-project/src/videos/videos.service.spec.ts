@@ -7,6 +7,7 @@ import {
 import { VideosService } from './videos.service';
 import type { Queue } from 'bullmq';
 import type { Repository } from 'typeorm';
+import type { Category } from '../categories/entities/category.entity';
 import type { Channel } from '../channels/entities/channel.entity';
 import type { StorageService } from '../storage/storage.service';
 import type { Video } from './entities/video.entity';
@@ -40,8 +41,11 @@ describe('VideosService', () => {
     completeMultipartUpload: jest.fn(),
     getPresignedGetUrl: jest.fn(),
     headObject: jest.fn(),
+    putObject: jest.fn(),
+    deleteObject: jest.fn(),
   };
   const queue = { add: jest.fn() };
+  const categoryRepo = { exists: jest.fn() };
   const service = new VideosService(
     videoRepo as unknown as Repository<Video>,
     channelRepo as unknown as Repository<Channel>,
@@ -54,6 +58,7 @@ describe('VideosService', () => {
       throttleTtlSeconds: 60,
     },
     queue as unknown as Queue,
+    categoryRepo as unknown as Repository<Category>,
   );
 
   beforeEach(() => {
@@ -193,6 +198,19 @@ describe('VideosService', () => {
         'up1',
       );
       expect(videoRepo.delete).toHaveBeenCalledWith({ id: 'v1' });
+    });
+
+    it('abortUpload should remove the custom thumbnail, ignoring storage failure', async () => {
+      videoRepo.findOne.mockResolvedValue(
+        draft({ custom_thumbnail_key: 'videos/v1/thumbnail-custom.png' }),
+      );
+      storage.deleteObject.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.abortUpload('u1', 'abc')).resolves.toBeUndefined();
+
+      expect(storage.deleteObject).toHaveBeenCalledWith(
+        'videos/v1/thumbnail-custom.png',
+      );
     });
 
     it('abortUpload should treat NoSuchUpload as already aborted', async () => {
@@ -603,6 +621,416 @@ describe('VideosService', () => {
       );
       const saved = videoRepo.save.mock.calls[0][0] as Video;
       expect(videoRepo.delete).toHaveBeenCalledWith({ id: saved.id });
+    });
+  });
+
+  describe('resolveThumbnail', () => {
+    beforeEach(() => {
+      storage.getPresignedGetUrl.mockImplementation((key: string) =>
+        Promise.resolve(`https://s/${key}`),
+      );
+    });
+
+    it('should prefer the custom thumbnail over the generated one', async () => {
+      const result = await service.resolveThumbnail({
+        custom_thumbnail_key: 'videos/1/thumbnail-custom.png',
+        thumbnail_key: 'videos/1/thumbnail.jpg',
+      });
+
+      expect(result?.url).toBe('https://s/videos/1/thumbnail-custom.png');
+      expect(typeof result?.expiresAt).toBe('string');
+    });
+
+    it('should fall back to the generated thumbnail', async () => {
+      const result = await service.resolveThumbnail({
+        custom_thumbnail_key: null,
+        thumbnail_key: 'videos/1/thumbnail.jpg',
+      });
+
+      expect(result?.url).toBe('https://s/videos/1/thumbnail.jpg');
+    });
+
+    it('should return null when no thumbnail exists', async () => {
+      const result = await service.resolveThumbnail({
+        custom_thumbnail_key: null,
+        thumbnail_key: null,
+      });
+
+      expect(result).toBeNull();
+      expect(storage.getPresignedGetUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('management (update, publish, unpublish)', () => {
+    const owned = (over: Record<string, unknown> = {}) => ({
+      id: 'v1',
+      public_id: 'abc',
+      title: 'aula',
+      original_filename: 'a.mp4',
+      content_type: 'video/mp4',
+      size_bytes: 1000,
+      status: 'ready',
+      error_reason: null,
+      duration_seconds: null,
+      width: null,
+      height: null,
+      video_codec: null,
+      audio_codec: null,
+      bit_rate: null,
+      thumbnail_key: null,
+      custom_thumbnail_key: null,
+      description: 'antiga',
+      category_id: 'c1',
+      visibility: 'public',
+      published_at: null,
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+      channel: { user_id: 'u1' },
+      ...over,
+    });
+
+    beforeEach(() => {
+      categoryRepo.exists.mockResolvedValue(true);
+    });
+
+    describe('updateVideo', () => {
+      it('should change only the properties present in the dto', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        const result = await service.updateVideo('u1', 'abc', {
+          title: 'Novo',
+        });
+
+        const saved = videoRepo.save.mock.calls[0][0] as Video;
+        expect(saved.title).toBe('Novo');
+        expect(saved.description).toBe('antiga');
+        expect(saved.category_id).toBe('c1');
+        expect(saved.visibility).toBe('public');
+        expect(result.title).toBe('Novo');
+        expect(categoryRepo.exists).not.toHaveBeenCalled();
+      });
+
+      it('should clear the description with null', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        await service.updateVideo('u1', 'abc', { description: null });
+
+        expect(
+          (videoRepo.save.mock.calls[0][0] as Video).description,
+        ).toBeNull();
+      });
+
+      it('should keep everything with an empty dto', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        const result = await service.updateVideo('u1', 'abc', {});
+
+        expect(result).toMatchObject({
+          title: 'aula',
+          description: 'antiga',
+          categoryId: 'c1',
+          visibility: 'public',
+        });
+      });
+
+      it('should reject an unknown category with CATEGORY_NOT_FOUND', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+        categoryRepo.exists.mockResolvedValue(false);
+
+        await expect(
+          service.updateVideo('u1', 'abc', { categoryId: 'x' }),
+        ).rejects.toMatchObject({ errorCode: 'CATEGORY_NOT_FOUND' });
+        expect(videoRepo.save).not.toHaveBeenCalled();
+      });
+
+      it('should reject a null category on a published video', async () => {
+        videoRepo.findOne.mockResolvedValue(
+          owned({ published_at: new Date() }),
+        );
+
+        await expect(
+          service.updateVideo('u1', 'abc', { categoryId: null }),
+        ).rejects.toMatchObject({ errorCode: 'VIDEO_CATEGORY_REQUIRED' });
+      });
+
+      it('should accept a null category on an unpublished video', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        const result = await service.updateVideo('u1', 'abc', {
+          categoryId: null,
+        });
+
+        expect(result.categoryId).toBeNull();
+      });
+
+      it('should throw VIDEO_NOT_FOUND for a video of another user', async () => {
+        videoRepo.findOne.mockResolvedValue(
+          owned({ channel: { user_id: 'u2' } }),
+        );
+
+        await expect(
+          service.updateVideo('u1', 'abc', { title: 'x' }),
+        ).rejects.toBeInstanceOf(VideoNotFoundException);
+      });
+    });
+
+    describe('publishVideo', () => {
+      it('should set published_at on a ready video with a category', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        const result = await service.publishVideo('u1', 'abc');
+
+        expect(
+          (videoRepo.save.mock.calls[0][0] as Video).published_at,
+        ).toBeInstanceOf(Date);
+        expect(typeof result.publishedAt).toBe('string');
+      });
+
+      it.each(['draft', 'processing', 'error'])(
+        'should reject a %s video with VIDEO_NOT_READY',
+        async (status) => {
+          videoRepo.findOne.mockResolvedValue(owned({ status }));
+
+          await expect(service.publishVideo('u1', 'abc')).rejects.toMatchObject(
+            { errorCode: 'VIDEO_NOT_READY' },
+          );
+          expect(videoRepo.save).not.toHaveBeenCalled();
+        },
+      );
+
+      it('should reject an already published video without changing published_at', async () => {
+        const original = new Date('2026-02-02T00:00:00Z');
+        const video = owned({ published_at: original });
+        videoRepo.findOne.mockResolvedValue(video);
+
+        await expect(service.publishVideo('u1', 'abc')).rejects.toMatchObject({
+          errorCode: 'VIDEO_ALREADY_PUBLISHED',
+        });
+        expect(video.published_at).toBe(original);
+      });
+
+      it('should reject a video without category', async () => {
+        videoRepo.findOne.mockResolvedValue(owned({ category_id: null }));
+
+        await expect(service.publishVideo('u1', 'abc')).rejects.toMatchObject({
+          errorCode: 'VIDEO_CATEGORY_REQUIRED',
+        });
+      });
+
+      it('should check readiness before publication state and category', async () => {
+        videoRepo.findOne.mockResolvedValue(
+          owned({
+            status: 'draft',
+            category_id: null,
+            published_at: new Date(),
+          }),
+        );
+
+        await expect(service.publishVideo('u1', 'abc')).rejects.toMatchObject({
+          errorCode: 'VIDEO_NOT_READY',
+        });
+      });
+    });
+
+    describe('unpublishVideo', () => {
+      it('should clear published_at and keep the other fields', async () => {
+        videoRepo.findOne.mockResolvedValue(
+          owned({ published_at: new Date(), visibility: 'unlisted' }),
+        );
+
+        const result = await service.unpublishVideo('u1', 'abc');
+
+        expect(result.publishedAt).toBeNull();
+        expect(result.categoryId).toBe('c1');
+        expect(result.visibility).toBe('unlisted');
+      });
+
+      it('should reject a video that is not published', async () => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        await expect(service.unpublishVideo('u1', 'abc')).rejects.toMatchObject(
+          { errorCode: 'VIDEO_NOT_PUBLISHED' },
+        );
+      });
+    });
+  });
+
+  describe('replaceThumbnail', () => {
+    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const WEBP = Buffer.concat([
+      Buffer.from('RIFF'),
+      Buffer.from([1, 0, 0, 0]),
+      Buffer.from('WEBPVP8 '),
+    ]);
+    const owned = (over: Record<string, unknown> = {}) => ({
+      id: 'v1',
+      public_id: 'abc',
+      thumbnail_key: 'videos/v1/thumbnail.jpg',
+      custom_thumbnail_key: null,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+      channel: { user_id: 'u1' },
+      ...over,
+    });
+
+    beforeEach(() => {
+      storage.putObject.mockResolvedValue(undefined);
+      storage.deleteObject.mockResolvedValue(undefined);
+      storage.getPresignedGetUrl.mockImplementation((key: string) =>
+        Promise.resolve(`https://s/${key}`),
+      );
+    });
+
+    it.each([
+      [PNG, 'image/png', 'png'],
+      [JPEG, 'image/jpeg', 'jpg'],
+      [WEBP, 'image/webp', 'webp'],
+    ])(
+      'should store the detected type %#, ignoring the client mimetype',
+      async (buffer, contentType, extension) => {
+        videoRepo.findOne.mockResolvedValue(owned());
+
+        const result = await service.replaceThumbnail('u1', 'abc', {
+          buffer,
+          mimetype: 'text/plain',
+        } as never);
+
+        const key = `videos/v1/thumbnail-custom.${extension}`;
+        expect(storage.putObject).toHaveBeenCalledWith(
+          key,
+          buffer,
+          contentType,
+        );
+        expect(
+          (videoRepo.save.mock.calls[0][0] as Video).custom_thumbnail_key,
+        ).toBe(key);
+        expect(result.thumbnail?.url).toBe(`https://s/${key}`);
+        expect(storage.deleteObject).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should delete the previous object only when the key changes', async () => {
+      videoRepo.findOne.mockResolvedValue(
+        owned({ custom_thumbnail_key: 'videos/v1/thumbnail-custom.png' }),
+      );
+
+      await service.replaceThumbnail('u1', 'abc', { buffer: JPEG });
+
+      expect(storage.deleteObject).toHaveBeenCalledWith(
+        'videos/v1/thumbnail-custom.png',
+      );
+    });
+
+    it('should not delete anything when the new key equals the old one', async () => {
+      videoRepo.findOne.mockResolvedValue(
+        owned({ custom_thumbnail_key: 'videos/v1/thumbnail-custom.png' }),
+      );
+
+      await service.replaceThumbnail('u1', 'abc', { buffer: PNG });
+
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('should never touch the generated thumbnail_key', async () => {
+      const video = owned();
+      videoRepo.findOne.mockResolvedValue(video);
+
+      await service.replaceThumbnail('u1', 'abc', { buffer: PNG });
+
+      expect(video.thumbnail_key).toBe('videos/v1/thumbnail.jpg');
+      expect(storage.deleteObject).not.toHaveBeenCalledWith(
+        'videos/v1/thumbnail.jpg',
+      );
+    });
+
+    it('should leave the database unchanged when the storage upload fails', async () => {
+      videoRepo.findOne.mockResolvedValue(owned());
+      storage.putObject.mockRejectedValue(new Error('s3 down'));
+
+      await expect(
+        service.replaceThumbnail('u1', 'abc', { buffer: PNG }),
+      ).rejects.toThrow('s3 down');
+      expect(videoRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('should reject bytes that are not a supported image', async () => {
+      videoRepo.findOne.mockResolvedValue(owned());
+
+      await expect(
+        service.replaceThumbnail('u1', 'abc', { buffer: Buffer.from('texto') }),
+      ).rejects.toMatchObject({ status: 422 });
+      expect(storage.putObject).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listOwnVideos', () => {
+    const query = {
+      page: 1,
+      pageSize: 20,
+      sortBy: 'created_at',
+      order: 'desc',
+    } as never;
+
+    it('should throw CHANNEL_NOT_FOUND for a user without channel', async () => {
+      channelRepo.findOne.mockResolvedValue(null);
+
+      await expect(service.listOwnVideos('u1', query)).rejects.toBeInstanceOf(
+        ChannelNotFoundException,
+      );
+    });
+
+    it('should map items with the panel label and the effective thumbnail', async () => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getCount: jest.fn().mockResolvedValue(1),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        offset: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            public_id: 'abc',
+            title: 'aula',
+            status: 'ready',
+            visibility: 'public',
+            published_at: null,
+            view_count: 3,
+            like_count: 2,
+            comment_count: 1,
+            thumbnail_key: 'videos/v1/thumbnail.jpg',
+            custom_thumbnail_key: null,
+            created_at: new Date('2026-01-01T00:00:00Z'),
+          },
+        ]),
+      };
+      (videoRepo as Record<string, unknown>).createQueryBuilder = jest
+        .fn()
+        .mockReturnValue(qb);
+      storage.getPresignedGetUrl.mockResolvedValue('https://s/thumb');
+
+      const result = await service.listOwnVideos('u1', {
+        ...(query as object),
+        status: 'draft',
+      } as never);
+
+      expect(result).toMatchObject({ total: 1, page: 1, pageSize: 20 });
+      expect(result.items[0]).toMatchObject({
+        publicId: 'abc',
+        status: 'draft',
+        viewCount: 3,
+        likeCount: 2,
+        commentCount: 1,
+        publishedAt: null,
+      });
+      expect(result.items[0].thumbnail?.url).toBe('https://s/thumb');
+      expect(qb.andWhere).toHaveBeenCalledTimes(1);
+      expect(qb.offset).toHaveBeenCalledWith(0);
+      expect(qb.limit).toHaveBeenCalledWith(20);
     });
   });
 });

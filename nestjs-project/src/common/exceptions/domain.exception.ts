@@ -114,3 +114,37 @@ export class VideoEnqueueFailedException extends DomainException {
     );
   }
 }
+
+export class CategoryNotFoundException extends DomainException {
+  constructor() {
+    super('CATEGORY_NOT_FOUND', 400, 'Category not found');
+  }
+}
+
+export class VideoCategoryRequiredException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_CATEGORY_REQUIRED',
+      422,
+      'A category is required to publish a video',
+    );
+  }
+}
+
+export class VideoAlreadyPublishedException extends DomainException {
+  constructor() {
+    super('VIDEO_ALREADY_PUBLISHED', 409, 'Video is already published');
+  }
+}
+
+export class VideoNotPublishedException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_PUBLISHED', 409, 'Video is not published');
+  }
+}
+
+export class NicknameAlreadyTakenException extends DomainException {
+  constructor() {
+    super('NICKNAME_ALREADY_TAKEN', 409, 'Nickname is already taken');
+  }
+}
