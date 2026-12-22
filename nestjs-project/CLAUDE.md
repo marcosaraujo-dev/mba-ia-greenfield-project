@@ -149,6 +149,16 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
 
+## Video and Channel Management (Phase 04)
+
+- Modules: `categories` (public `GET /categories`, seeded table), `videos` (panel, edit, publish/unpublish, custom thumbnail) and `channels` (`PATCH /channels/me`, public channel page and public video list). `ChannelsModule` imports `VideosModule`.
+- **Public predicate:** `published_at IS NOT NULL AND visibility = 'public' AND status = 'ready'` (`VideosService.listPublicVideos`). Videos of other users answer `404 VIDEO_NOT_FOUND`.
+- **Panel status label** (derived, `video-panel-status.util.ts`): `published` if `published_at` is set, else `error`, `processing`, otherwise `draft`.
+- Pagination helpers live in `src/common/pagination` (`pageSize` max 50, offset based).
+- Thumbnail type is detected from the bytes (`image-type.util.ts`, `ThumbnailFileValidator`); Nest's `FileTypeValidator` is not used because `file-type` is ESM-only and breaks under Jest.
+- Test DataSources and modules that list entities must include `Category` (`Video` has a relation to it); `cleanAllTables` needs the migrated `categories` table.
+- **Known limitations:** the counters (`view_count`, `like_count`, `comment_count`) are only read; an `unlisted` video has no access by link until Phase 05; a released nickname is not reserved.
+
 ## Code Conventions
 
 - **TypeScript:** `nodenext` module resolution, `ES2023` target, `strictNullChecks` on, `noImplicitAny` off
