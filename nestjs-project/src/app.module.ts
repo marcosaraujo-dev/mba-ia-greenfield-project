@@ -2,12 +2,21 @@ import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { ChannelsModule } from './channels/channels.module';
+import { CategoriesModule } from './categories/categories.module';
 import { AppConfigModule } from './config/app-config.module';
 import { DatabaseModule } from './database/database.module';
 import { VideosModule } from './videos/videos.module';
 
 @Module({
-  imports: [AppConfigModule, DatabaseModule, AuthModule, VideosModule],
+  imports: [
+    AppConfigModule,
+    DatabaseModule,
+    AuthModule,
+    VideosModule,
+    CategoriesModule,
+    ChannelsModule,
+  ],
   controllers: [AppController],
   providers: [AppService],
 })
