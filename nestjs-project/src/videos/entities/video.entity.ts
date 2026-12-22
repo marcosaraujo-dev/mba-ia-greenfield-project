@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -10,6 +11,7 @@ import {
 } from 'typeorm';
 import { bigintTransformer } from '../../common/transformers/bigint.transformer';
 import { Channel } from '../../channels/entities/channel.entity';
+import { Category } from '../../categories/entities/category.entity';
 
 export enum VideoStatus {
   DRAFT = 'draft',
@@ -18,7 +20,20 @@ export enum VideoStatus {
   ERROR = 'error',
 }
 
+export enum VideoVisibility {
+  PUBLIC = 'public',
+  UNLISTED = 'unlisted',
+}
+
 @Entity('videos')
+@Index(['channel_id', 'published_at'])
+@Check(
+  'CHK_videos_published_requires_ready',
+  `"published_at" IS NULL OR "status" = 'ready'`,
+)
+@Check('CHK_videos_view_count_non_negative', '"view_count" >= 0')
+@Check('CHK_videos_like_count_non_negative', '"like_count" >= 0')
+@Check('CHK_videos_comment_count_non_negative', '"comment_count" >= 0')
 export class Video {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -80,6 +95,36 @@ export class Video {
   @Column({ type: 'bigint', nullable: true, transformer: bigintTransformer })
   bit_rate: number | null;
 
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  category_id: string | null;
+
+  @Column({
+    type: 'enum',
+    enum: VideoVisibility,
+    enumName: 'video_visibility',
+    default: VideoVisibility.PUBLIC,
+  })
+  visibility: VideoVisibility;
+
+  @Column({ type: 'timestamp', nullable: true })
+  published_at: Date | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  custom_thumbnail_key: string | null;
+
+  @Column({ type: 'integer', default: 0 })
+  view_count: number;
+
+  @Column({ type: 'integer', default: 0 })
+  like_count: number;
+
+  @Column({ type: 'integer', default: 0 })
+  comment_count: number;
+
   @CreateDateColumn()
   created_at: Date;
 
@@ -89,4 +134,8 @@ export class Video {
   @ManyToOne(() => Channel, (channel) => channel.videos)
   @JoinColumn({ name: 'channel_id' })
   channel: Channel;
+
+  @ManyToOne(() => Category)
+  @JoinColumn({ name: 'category_id' })
+  category: Category | null;
 }
