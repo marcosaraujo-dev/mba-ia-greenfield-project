@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { Category } from '../categories/entities/category.entity';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -23,7 +24,14 @@ import type { Job } from 'bullmq';
 import type { TestingModule } from '@nestjs/testing';
 import type { MediaFixtures } from '../test/media-fixtures';
 
-const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken, Video];
+const ALL_ENTITIES = [
+  User,
+  Channel,
+  RefreshToken,
+  VerificationToken,
+  Video,
+  Category,
+];
 
 describe('VideoProcessor (integration, PostgreSQL + MinIO + ffmpeg)', () => {
   let dataSource: DataSource;

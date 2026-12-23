@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { VideoStatus } from '../src/videos/entities/video.entity';
+import { Video, VideoStatus } from '../src/videos/entities/video.entity';
 import { presignedRequest } from '../src/test/presigned-http';
 import {
   createE2eApp,
@@ -20,6 +20,13 @@ interface VideoBody {
   bitRate: number | null;
   errorReason: string | null;
   thumbnail: { url: string; expiresAt: string } | null;
+  description: string | null;
+  categoryId: string | null;
+  visibility: string;
+  publishedAt: string | null;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
   error?: string;
   message?: string;
 }
@@ -117,5 +124,54 @@ describe('videos-get', () => {
     expect((foreign.body as VideoBody).error).toBe('VIDEO_NOT_FOUND');
     expect(foreign.body).toEqual(missing.body);
     await get(video.public_id, null).expect(401);
+  });
+
+  test('campos-de-gerenciamento-padrao', async () => {
+    const video = await seedVideo(ctx, {
+      ownerEmail: OWNER,
+      status: VideoStatus.DRAFT,
+    });
+
+    const body = (await get(video.public_id).expect(200)).body as VideoBody;
+
+    expect(body).toMatchObject({
+      description: null,
+      categoryId: null,
+      visibility: 'public',
+      publishedAt: null,
+      viewCount: 0,
+      likeCount: 0,
+      commentCount: 0,
+    });
+  });
+
+  test('thumbnail-efetiva-customizada-e-fallback', async () => {
+    const video = await seedVideo(ctx, {
+      ownerEmail: OWNER,
+      status: VideoStatus.READY,
+      withObjects: true,
+      custom_thumbnail_key: 'videos/custom-check/thumbnail-custom.png',
+    });
+
+    const custom = (await get(video.public_id).expect(200)).body as VideoBody;
+    expect(custom.thumbnail!.url).toContain('thumbnail-custom.png');
+
+    await ctx.dataSource
+      .getRepository(Video)
+      .update({ id: video.id }, { custom_thumbnail_key: null });
+    const fallback = (await get(video.public_id).expect(200)).body as VideoBody;
+    expect(fallback.thumbnail!.url).toContain('thumbnail.jpg');
+    expect(fallback.thumbnail!.url).not.toContain('thumbnail-custom');
+  });
+
+  test('sem-nenhuma-thumbnail-retorna-null', async () => {
+    const video = await seedVideo(ctx, {
+      ownerEmail: OWNER,
+      status: VideoStatus.DRAFT,
+    });
+
+    const body = (await get(video.public_id).expect(200)).body as VideoBody;
+
+    expect(body.thumbnail).toBeNull();
   });
 });

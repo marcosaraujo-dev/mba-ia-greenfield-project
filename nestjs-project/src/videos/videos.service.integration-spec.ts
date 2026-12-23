@@ -1,4 +1,5 @@
 import { ConfigModule } from '@nestjs/config';
+import { Category } from '../categories/entities/category.entity';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
@@ -14,7 +15,7 @@ import {
   createTestDataSource,
 } from '../test/create-test-data-source';
 import { User } from '../users/entities/user.entity';
-import { Video, VideoStatus } from './entities/video.entity';
+import { Video, VideoStatus, VideoVisibility } from './entities/video.entity';
 import { VideosService } from './videos.service';
 import { presignedRequest } from '../test/presigned-http';
 import { Queue } from 'bullmq';
@@ -25,7 +26,14 @@ import {
 } from './video-processing.constants';
 import type { TestingModule } from '@nestjs/testing';
 
-const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken, Video];
+const ALL_ENTITIES = [
+  User,
+  Channel,
+  RefreshToken,
+  VerificationToken,
+  Video,
+  Category,
+];
 
 describe('VideosService (integration)', () => {
   let dataSource: DataSource;
@@ -65,6 +73,7 @@ describe('VideosService (integration)', () => {
               s,
               cfg,
               queue,
+              dataSource.getRepository(Category),
             ),
         },
       ],
@@ -326,6 +335,407 @@ describe('VideosService (integration)', () => {
       await expect(
         storage.listParts(video.storage_key, video.upload_id as string),
       ).rejects.toThrow();
+    });
+  });
+
+  describe('management routes with the real database', () => {
+    async function readyVideoOf(
+      userId: string,
+      over: Partial<Video> = {},
+    ): Promise<Video> {
+      const channel = await dataSource
+        .getRepository(Channel)
+        .findOneByOrFail({ user_id: userId });
+      const repo = dataSource.getRepository(Video);
+      return repo.save(
+        repo.create({
+          public_id: `mgmt${Date.now() % 1000000}`,
+          channel_id: channel.id,
+          title: 'aula',
+          original_filename: 'a.mp4',
+          content_type: 'video/mp4',
+          size_bytes: 10,
+          status: VideoStatus.READY,
+          storage_key: `test/mgmt-${Date.now()}/original`,
+          ...over,
+        }),
+      );
+    }
+
+    it('should persist title, description, category and visibility and clear with null', async () => {
+      const user = await createUserWithChannel();
+      const category = await dataSource
+        .getRepository(Category)
+        .save({ slug: 'music', name: 'Música' });
+      const video = await readyVideoOf(user.id);
+
+      await service.updateVideo(user.id, video.public_id, {
+        title: 'Aula 1',
+        description: 'Introdução',
+        categoryId: category.id,
+        visibility: VideoVisibility.UNLISTED,
+      });
+      const stored = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: video.id });
+      expect(stored).toMatchObject({
+        title: 'Aula 1',
+        description: 'Introdução',
+        category_id: category.id,
+        visibility: 'unlisted',
+      });
+
+      await service.updateVideo(user.id, video.public_id, {
+        description: null,
+        categoryId: null,
+      });
+      const cleared = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: video.id });
+      expect(cleared.description).toBeNull();
+      expect(cleared.category_id).toBeNull();
+    });
+
+    it('should reject a non-existent category without touching the row', async () => {
+      const user = await createUserWithChannel();
+      const video = await readyVideoOf(user.id);
+
+      await expect(
+        service.updateVideo(user.id, video.public_id, {
+          categoryId: '00000000-0000-4000-8000-000000000000',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'CATEGORY_NOT_FOUND' });
+    });
+
+    it('should publish, refuse a second publish and unpublish keeping the other fields', async () => {
+      const user = await createUserWithChannel();
+      const category = await dataSource
+        .getRepository(Category)
+        .save({ slug: 'music', name: 'Música' });
+      const video = await readyVideoOf(user.id, {
+        category_id: category.id,
+        visibility: VideoVisibility.UNLISTED,
+      });
+
+      await service.publishVideo(user.id, video.public_id);
+      const published = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: video.id });
+      expect(published.published_at).toBeInstanceOf(Date);
+
+      await expect(
+        service.publishVideo(user.id, video.public_id),
+      ).rejects.toMatchObject({ errorCode: 'VIDEO_ALREADY_PUBLISHED' });
+
+      await service.unpublishVideo(user.id, video.public_id);
+      const draft = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: video.id });
+      expect(draft.published_at).toBeNull();
+      expect(draft.category_id).toBe(category.id);
+      expect(draft.visibility).toBe('unlisted');
+    });
+
+    it('should refuse to publish a video that is not ready (database check stays untouched)', async () => {
+      const user = await createUserWithChannel();
+      const video = await readyVideoOf(user.id, {
+        status: VideoStatus.PROCESSING,
+      });
+
+      await expect(
+        service.publishVideo(user.id, video.public_id),
+      ).rejects.toMatchObject({ errorCode: 'VIDEO_NOT_READY' });
+    });
+  });
+
+  describe('replaceThumbnail with real storage', () => {
+    const PNG = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
+
+    async function contentTypeOf(key: string): Promise<unknown> {
+      const url = await storage.getPresignedGetUrl(key, 60);
+      return (await presignedRequest(url, 'GET')).headers['content-type'];
+    }
+
+    it('should store with the detected content type, keep the generated key and swap extensions', async () => {
+      const user = await createUserWithChannel();
+      const channel = await dataSource
+        .getRepository(Channel)
+        .findOneByOrFail({ user_id: user.id });
+      const repo = dataSource.getRepository(Video);
+      const video = await repo.save(
+        repo.create({
+          public_id: `thumb${Date.now() % 1000000}`,
+          channel_id: channel.id,
+          title: 'aula',
+          original_filename: 'a.mp4',
+          content_type: 'video/mp4',
+          size_bytes: 10,
+          status: VideoStatus.READY,
+          storage_key: `test/thumb-${Date.now()}/original`,
+          thumbnail_key: `test/thumb-${Date.now()}/thumbnail.jpg`,
+        }),
+      );
+      await storage.putObject(
+        video.thumbnail_key as string,
+        JPEG,
+        'image/jpeg',
+      );
+
+      await service.replaceThumbnail(user.id, video.public_id, {
+        buffer: PNG,
+      });
+      const pngKey = `videos/${video.id}/thumbnail-custom.png`;
+      expect(await contentTypeOf(pngKey)).toBe('image/png');
+
+      await service.replaceThumbnail(user.id, video.public_id, {
+        buffer: JPEG,
+      });
+      const jpgKey = `videos/${video.id}/thumbnail-custom.jpg`;
+      await expect(storage.headObject(pngKey)).rejects.toThrow();
+      expect(await contentTypeOf(jpgKey)).toBe('image/jpeg');
+
+      const stored = await repo.findOneByOrFail({ id: video.id });
+      expect(stored.custom_thumbnail_key).toBe(jpgKey);
+      expect(stored.thumbnail_key).toBe(video.thumbnail_key);
+      await expect(
+        storage.headObject(video.thumbnail_key as string),
+      ).resolves.toBeDefined();
+    });
+  });
+
+  describe('listOwnVideos with the real database', () => {
+    let channelId: string;
+    let userId: string;
+    let counter = 0;
+
+    async function addVideo(
+      over: Partial<Video> = {},
+      channel = channelId,
+    ): Promise<Video> {
+      const repo = dataSource.getRepository(Video);
+      counter += 1;
+      return repo.save(
+        repo.create({
+          public_id: `pnl${String(counter).padStart(6, '0')}`,
+          channel_id: channel,
+          title: `v${counter}`,
+          original_filename: 'a.mp4',
+          content_type: 'video/mp4',
+          size_bytes: 10,
+          status: VideoStatus.READY,
+          storage_key: `test/pnl-${counter}/original`,
+          ...over,
+        }),
+      );
+    }
+    const q = (over: Record<string, unknown> = {}) =>
+      ({
+        page: 1,
+        pageSize: 20,
+        sortBy: 'created_at',
+        order: 'desc',
+        ...over,
+      }) as never;
+
+    beforeEach(async () => {
+      const user = await createUserWithChannel();
+      userId = user.id;
+      channelId = (
+        await dataSource
+          .getRepository(Channel)
+          .findOneByOrFail({ user_id: user.id })
+      ).id;
+    });
+
+    it('should paginate with the total of the filtered set', async () => {
+      for (let i = 0; i < 25; i++) await addVideo();
+
+      const first = await service.listOwnVideos(userId, q());
+      const second = await service.listOwnVideos(userId, q({ page: 2 }));
+
+      expect(first.items).toHaveLength(20);
+      expect(first.total).toBe(25);
+      expect(second.items).toHaveLength(5);
+      expect(second.total).toBe(25);
+    });
+
+    it('should filter by each panel label', async () => {
+      await addVideo({ status: VideoStatus.DRAFT });
+      await addVideo({ status: VideoStatus.READY });
+      await addVideo({ status: VideoStatus.PROCESSING });
+      await addVideo({ status: VideoStatus.ERROR });
+      await addVideo({
+        status: VideoStatus.READY,
+        published_at: new Date(),
+      });
+
+      const labels = async (status: string) =>
+        (await service.listOwnVideos(userId, q({ status }))).items.map(
+          (i) => i.status,
+        );
+
+      expect(await labels('draft')).toEqual(['draft', 'draft']);
+      expect(await labels('processing')).toEqual(['processing']);
+      expect(await labels('error')).toEqual(['error']);
+      expect(await labels('published')).toEqual(['published']);
+    });
+
+    it('should order by published_at with NULLS LAST and a stable tie-break by id', async () => {
+      const t = new Date('2026-03-01T00:00:00Z');
+      const a = await addVideo({ published_at: t });
+      const b = await addVideo({ published_at: t });
+      const unpublished = await addVideo();
+
+      const desc = await service.listOwnVideos(
+        userId,
+        q({ sortBy: 'published_at', order: 'desc' }),
+      );
+      const asc = await service.listOwnVideos(
+        userId,
+        q({ sortBy: 'published_at', order: 'asc' }),
+      );
+
+      expect(desc.items.at(-1)?.publicId).toBe(unpublished.public_id);
+      expect(asc.items.at(-1)?.publicId).toBe(unpublished.public_id);
+      const tied = [a, b].sort((x, y) => (x.id < y.id ? -1 : 1));
+      expect(desc.items.slice(0, 2).map((i) => i.publicId)).toEqual(
+        [...tied].reverse().map((v) => v.public_id),
+      );
+      expect(asc.items.slice(0, 2).map((i) => i.publicId)).toEqual(
+        tied.map((v) => v.public_id),
+      );
+    });
+
+    it('should order by created_at descending by default', async () => {
+      await addVideo({ created_at: new Date('2026-01-01T00:00:00Z') });
+      const newest = await addVideo({
+        created_at: new Date('2026-02-01T00:00:00Z'),
+      });
+
+      const result = await service.listOwnVideos(userId, q());
+
+      expect(result.items[0].publicId).toBe(newest.public_id);
+    });
+
+    it('should never list videos of another channel', async () => {
+      await addVideo();
+      const other = await dataSource
+        .getRepository(User)
+        .save({ email: 'outro@example.com', password: 'hashed' });
+      await new ChannelsService(dataSource).createChannel(
+        other.id,
+        other.email,
+      );
+      const otherChannel = await dataSource
+        .getRepository(Channel)
+        .findOneByOrFail({ user_id: other.id });
+      await addVideo({}, otherChannel.id);
+
+      const result = await service.listOwnVideos(userId, q());
+
+      expect(result.total).toBe(1);
+      expect(result.items).toHaveLength(1);
+    });
+  });
+
+  describe('listPublicVideos with the real database', () => {
+    let channelId: string;
+    let counter = 0;
+
+    async function addVideo(
+      over: Partial<Video> = {},
+      channel = channelId,
+    ): Promise<Video> {
+      const repo = dataSource.getRepository(Video);
+      counter += 1;
+      return repo.save(
+        repo.create({
+          public_id: `pub${String(counter).padStart(6, '0')}`,
+          channel_id: channel,
+          title: `v${counter}`,
+          original_filename: 'a.mp4',
+          content_type: 'video/mp4',
+          size_bytes: 10,
+          status: VideoStatus.READY,
+          storage_key: `test/pub-${counter}/original`,
+          published_at: new Date(Date.UTC(2026, 0, counter)),
+          ...over,
+        }),
+      );
+    }
+    const q = (over: Record<string, unknown> = {}) =>
+      ({ page: 1, pageSize: 20, ...over }) as never;
+
+    beforeEach(async () => {
+      const user = await createUserWithChannel();
+      channelId = (
+        await dataSource
+          .getRepository(Channel)
+          .findOneByOrFail({ user_id: user.id })
+      ).id;
+    });
+
+    it('should list only published, public and ready videos, newest first', async () => {
+      const oldest = await addVideo();
+      const newest = await addVideo();
+      await addVideo({ visibility: VideoVisibility.UNLISTED });
+      await addVideo({ published_at: null });
+      await addVideo({ status: VideoStatus.PROCESSING, published_at: null });
+      await addVideo({ status: VideoStatus.ERROR, published_at: null });
+
+      const result = await service.listPublicVideos(channelId, q());
+
+      expect(result.total).toBe(2);
+      expect(result.items.map((i) => i.publicId)).toEqual([
+        newest.public_id,
+        oldest.public_id,
+      ]);
+      expect(Object.keys(result.items[0]).sort()).toEqual(
+        [
+          'durationSeconds',
+          'publicId',
+          'publishedAt',
+          'thumbnail',
+          'title',
+          'viewCount',
+        ].sort(),
+      );
+    });
+
+    it('should paginate and count only public videos', async () => {
+      for (let i = 0; i < 5; i++) await addVideo();
+      await addVideo({ visibility: VideoVisibility.UNLISTED });
+
+      const page2 = await service.listPublicVideos(
+        channelId,
+        q({ page: 2, pageSize: 2 }),
+      );
+
+      expect(page2.total).toBe(5);
+      expect(page2.items).toHaveLength(2);
+      expect(page2).toMatchObject({ page: 2, pageSize: 2 });
+    });
+
+    it('should not list videos of another channel', async () => {
+      await addVideo();
+      const other = await dataSource
+        .getRepository(User)
+        .save({ email: 'canal-b@example.com', password: 'hashed' });
+      await new ChannelsService(dataSource).createChannel(
+        other.id,
+        other.email,
+      );
+      const otherChannel = await dataSource
+        .getRepository(Channel)
+        .findOneByOrFail({ user_id: other.id });
+      await addVideo({}, otherChannel.id);
+
+      const result = await service.listPublicVideos(channelId, q());
+
+      expect(result.total).toBe(1);
     });
   });
 });

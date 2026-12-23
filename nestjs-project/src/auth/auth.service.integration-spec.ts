@@ -1,4 +1,5 @@
 import * as crypto from 'crypto';
+import { Category } from '../categories/entities/category.entity';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigModule, ConfigType } from '@nestjs/config';
 import type { StringValue } from 'ms';
@@ -34,7 +35,17 @@ import {
   VerificationTokenType,
 } from './entities/verification-token.entity';
 
-const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken, Video];
+const ALL_ENTITIES = [
+  User,
+  Channel,
+  RefreshToken,
+  VerificationToken,
+  Video,
+  Category,
+];
+
+// O boot do módulo (conexão + schema) passa de 5 s neste ambiente.
+const MODULE_BOOT_TIMEOUT_MS = 60_000;
 
 async function createAuthTestModule(): Promise<TestingModule> {
   const ds = createTestDataSource(ALL_ENTITIES);
@@ -107,7 +118,7 @@ describe('AuthService — register (integration)', () => {
     dataSource = module.get(DataSource);
     verificationTokenRepository = dataSource.getRepository(VerificationToken);
     userRepository = dataSource.getRepository(User);
-  });
+  }, MODULE_BOOT_TIMEOUT_MS);
 
   afterAll(async () => {
     await dataSource.destroy();
@@ -198,7 +209,7 @@ describe('AuthService — confirm (integration)', () => {
     dataSource = module.get(DataSource);
     verificationTokenRepository = dataSource.getRepository(VerificationToken);
     userRepository = dataSource.getRepository(User);
-  });
+  }, MODULE_BOOT_TIMEOUT_MS);
 
   afterAll(async () => {
     await dataSource.destroy();

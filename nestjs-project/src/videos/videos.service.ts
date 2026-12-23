@@ -1,16 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { parse } from 'node:path';
-import { Inject, Injectable } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import type { ConfigType } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { Category } from '../categories/entities/category.entity';
 import { Channel } from '../channels/entities/channel.entity';
 import { isPgUniqueViolationOnColumn } from '../common/database/pg-errors.util';
 import {
+  CategoryNotFoundException,
   ChannelNotFoundException,
+  VideoAlreadyPublishedException,
+  VideoCategoryRequiredException,
   VideoFileTooLargeException,
+  VideoNotPublishedException,
   VideoEnqueueFailedException,
   VideoInvalidPartNumberException,
   VideoNotFoundException,
@@ -35,8 +44,21 @@ import { SignedUrlResponseDto } from './dto/signed-url-response.dto';
 import { toVideoResponse, VideoResponseDto } from './dto/video-response.dto';
 import { InitiateUploadDto } from './dto/initiate-upload.dto';
 import { PartUrlsDto } from './dto/part-urls.dto';
-import { Video, VideoStatus } from './entities/video.entity';
+import { PublicVideoDto, toPublicVideo } from './dto/public-video.dto';
+import { PanelQueryDto } from './dto/panel-query.dto';
+import { PanelVideoDto, toPanelVideo } from './dto/panel-video.dto';
+import { UpdateVideoDto } from './dto/update-video.dto';
+import {
+  getOffset,
+  Paginated,
+  toPaginated,
+} from '../common/pagination/pagination.util';
+import type { PaginationQueryDto } from '../common/pagination/pagination-query.dto';
+import { panelStatusCondition } from './video-panel-status.util';
+import { Video, VideoStatus, VideoVisibility } from './entities/video.entity';
 import { generatePublicId } from './public-id.util';
+import { detectImageType } from './image-type.util';
+import { THUMBNAIL_EXTENSIONS } from './videos.constants';
 
 const PUBLIC_ID_COLUMN = 'public_id';
 const MAX_PUBLIC_ID_RETRIES = 5;
@@ -69,6 +91,8 @@ export class VideosService {
     @Inject(videosConfig.KEY)
     private readonly config: ConfigType<typeof videosConfig>,
     @InjectQueue(VIDEO_PROCESSING_QUEUE) private readonly queue: Queue,
+    @InjectRepository(Category)
+    private readonly categories: Repository<Category>,
   ) {}
 
   /**
@@ -191,14 +215,159 @@ export class VideosService {
       if (!isNoSuchUpload(error)) throw error;
     }
     await this.videos.delete({ id: video.id });
+    if (video.custom_thumbnail_key) {
+      await this.storage
+        .deleteObject(video.custom_thumbnail_key)
+        .catch(() => undefined);
+    }
   }
 
   async getVideo(userId: string, publicId: string): Promise<VideoResponseDto> {
     const video = await this.findOwnedVideo(publicId, userId);
-    const thumbnail = video.thumbnail_key
-      ? await this.signedGetUrl(video.thumbnail_key)
-      : null;
-    return toVideoResponse(video, thumbnail);
+    return toVideoResponse(video, await this.resolveThumbnail(video));
+  }
+
+  /** Painel: vídeos do canal do usuário em qualquer status, paginados. */
+  async listOwnVideos(
+    userId: string,
+    query: PanelQueryDto,
+  ): Promise<Paginated<PanelVideoDto>> {
+    const channel = await this.channels.findOne({ where: { user_id: userId } });
+    if (!channel) throw new ChannelNotFoundException();
+
+    const qb = this.videos
+      .createQueryBuilder('video')
+      .where('video.channel_id = :channelId', { channelId: channel.id });
+    if (query.status) qb.andWhere(panelStatusCondition(query.status));
+
+    const total = await qb.getCount();
+    const direction = query.order === 'asc' ? 'ASC' : 'DESC';
+    const rows = await qb
+      .orderBy(`video.${query.sortBy}`, direction, 'NULLS LAST')
+      .addOrderBy('video.id', direction)
+      .offset(getOffset(query.page, query.pageSize))
+      .limit(query.pageSize)
+      .getMany();
+
+    const items = await Promise.all(
+      rows.map(async (video) =>
+        toPanelVideo(video, await this.resolveThumbnail(video)),
+      ),
+    );
+    return toPaginated(items, total, query);
+  }
+
+  /** Lista pública: somente publicados, `public` e `ready`, do mais recente ao mais antigo. */
+  async listPublicVideos(
+    channelId: string,
+    query: PaginationQueryDto,
+  ): Promise<Paginated<PublicVideoDto>> {
+    const qb = this.videos
+      .createQueryBuilder('video')
+      .where('video.channel_id = :channelId', { channelId })
+      .andWhere('video.published_at IS NOT NULL')
+      .andWhere('video.visibility = :visibility', {
+        visibility: VideoVisibility.PUBLIC,
+      })
+      .andWhere('video.status = :status', { status: VideoStatus.READY });
+
+    const total = await qb.getCount();
+    const rows = await qb
+      .orderBy('video.published_at', 'DESC')
+      .addOrderBy('video.id', 'DESC')
+      .offset(getOffset(query.page, query.pageSize))
+      .limit(query.pageSize)
+      .getMany();
+
+    const items = await Promise.all(
+      rows.map(async (video) =>
+        toPublicVideo(video, await this.resolveThumbnail(video)),
+      ),
+    );
+    return toPaginated(items, total, query);
+  }
+
+  async updateVideo(
+    userId: string,
+    publicId: string,
+    dto: UpdateVideoDto,
+  ): Promise<VideoResponseDto> {
+    const video = await this.findOwnedVideo(publicId, userId);
+    if (dto.categoryId !== undefined) {
+      await this.assertCategoryChange(video, dto.categoryId);
+    }
+    if (dto.title !== undefined) video.title = dto.title;
+    if (dto.description !== undefined) video.description = dto.description;
+    if (dto.categoryId !== undefined) video.category_id = dto.categoryId;
+    if (dto.visibility !== undefined) video.visibility = dto.visibility;
+    return this.saveAndRespond(video);
+  }
+
+  async publishVideo(
+    userId: string,
+    publicId: string,
+  ): Promise<VideoResponseDto> {
+    const video = await this.findOwnedVideo(publicId, userId);
+    if (video.status !== VideoStatus.READY) throw new VideoNotReadyException();
+    if (video.published_at) throw new VideoAlreadyPublishedException();
+    if (!video.category_id) throw new VideoCategoryRequiredException();
+    video.published_at = new Date();
+    return this.saveAndRespond(video);
+  }
+
+  async unpublishVideo(
+    userId: string,
+    publicId: string,
+  ): Promise<VideoResponseDto> {
+    const video = await this.findOwnedVideo(publicId, userId);
+    if (!video.published_at) throw new VideoNotPublishedException();
+    video.published_at = null;
+    return this.saveAndRespond(video);
+  }
+
+  async replaceThumbnail(
+    userId: string,
+    publicId: string,
+    file: Pick<Express.Multer.File, 'buffer'>,
+  ): Promise<VideoResponseDto> {
+    const video = await this.findOwnedVideo(publicId, userId);
+    // O tipo vem dos bytes do arquivo, nunca do Content-Type nem do nome do cliente.
+    const contentType = detectImageType(file.buffer);
+    if (!contentType) throw new UnprocessableEntityException();
+    const key = `videos/${video.id}/thumbnail-custom.${THUMBNAIL_EXTENSIONS[contentType]}`;
+    const previousKey = video.custom_thumbnail_key;
+    await this.storage.putObject(key, file.buffer, contentType);
+    video.custom_thumbnail_key = key;
+    const response = await this.saveAndRespond(video);
+    if (previousKey && previousKey !== key) {
+      await this.storage.deleteObject(previousKey).catch(() => undefined);
+    }
+    return response;
+  }
+
+  private async assertCategoryChange(
+    video: Video,
+    categoryId: string | null,
+  ): Promise<void> {
+    if (categoryId === null) {
+      if (video.published_at) throw new VideoCategoryRequiredException();
+      return;
+    }
+    const exists = await this.categories.exists({ where: { id: categoryId } });
+    if (!exists) throw new CategoryNotFoundException();
+  }
+
+  private async saveAndRespond(video: Video): Promise<VideoResponseDto> {
+    const saved = await this.videos.save(video);
+    return toVideoResponse(saved, await this.resolveThumbnail(saved));
+  }
+
+  /** Thumbnail efetiva: a customizada do dono, senão a gerada pelo worker. */
+  async resolveThumbnail(
+    video: Pick<Video, 'custom_thumbnail_key' | 'thumbnail_key'>,
+  ): Promise<SignedUrlResponseDto | null> {
+    const key = video.custom_thumbnail_key ?? video.thumbnail_key;
+    return key ? this.signedGetUrl(key) : null;
   }
 
   async getStreamUrl(

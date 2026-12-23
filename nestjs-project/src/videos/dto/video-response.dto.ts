@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Video, VideoStatus } from '../entities/video.entity';
+import { Video, VideoStatus, VideoVisibility } from '../entities/video.entity';
 import { SignedUrlResponseDto } from './signed-url-response.dto';
 
 export class VideoResponseDto {
@@ -26,6 +26,17 @@ export class VideoResponseDto {
   bitRate: number | null;
   @ApiProperty({ nullable: true, type: SignedUrlResponseDto })
   thumbnail: SignedUrlResponseDto | null;
+  @ApiProperty({ nullable: true, type: String })
+  description: string | null;
+  @ApiProperty({ nullable: true, type: String })
+  categoryId: string | null;
+  @ApiProperty({ enum: VideoVisibility })
+  visibility: VideoVisibility;
+  @ApiProperty({ nullable: true, type: String })
+  publishedAt: string | null;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +60,13 @@ export function toVideoResponse(
     audioCodec: video.audio_codec,
     bitRate: video.bit_rate,
     thumbnail,
+    description: video.description,
+    categoryId: video.category_id,
+    visibility: video.visibility,
+    publishedAt: video.published_at ? video.published_at.toISOString() : null,
+    viewCount: video.view_count,
+    likeCount: video.like_count,
+    commentCount: video.comment_count,
     createdAt: video.created_at.toISOString(),
     updatedAt: video.updated_at.toISOString(),
   };

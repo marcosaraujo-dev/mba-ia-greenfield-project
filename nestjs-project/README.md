@@ -92,6 +92,28 @@ Nesta fase **todas** as rotas de vídeo exigem autenticação e são restritas a
 - URLs presignadas expiram em 1 hora; o cliente deve pedir novas URLs ao retomar ou reproduzir.
 - O `jobId` da fila é `process-video-{videoId}` (o BullMQ não aceita `:` em ids customizados).
 
+## StreamTube — Gerenciamento de vídeos e canal (Fase 04)
+
+Edição, publicação e painel dos vídeos do dono, edição do canal e páginas públicas. Contrato completo em `openapi.json`; exemplos em `api.http`.
+
+| Rota | Acesso | Função |
+|---|---|---|
+| `GET /categories` | público | Categorias do seed |
+| `GET /videos` | dono | Painel paginado (`status`, `sortBy`, `order`, `page`, `pageSize`) |
+| `PATCH /videos/:publicId` | dono | Título, descrição, categoria e visibilidade |
+| `PUT /videos/:publicId/thumbnail` | dono | Thumbnail customizada (multipart, campo `file`) |
+| `POST /videos/:publicId/publish` / `unpublish` | dono | Publica / volta a rascunho |
+| `PATCH /channels/me` | dono | Nickname, nome e descrição do canal |
+| `GET /channels/:nickname` | público | Página do canal |
+| `GET /channels/:nickname/videos` | público | Vídeos publicados, `public` e `ready` |
+
+- **Fluxo:** rascunho → editar → (thumbnail) → publicar. Publicar exige vídeo `ready`, categoria e título; despublicar devolve ao rascunho.
+- **Visibilidade:** `public` aparece na página do canal; `unlisted` aparece só no painel do dono.
+- **Thumbnail:** JPEG, PNG ou WebP, até 2 MiB; o tipo é detectado pelos bytes, não pelo cabeçalho enviado.
+- **Paginação:** `page` (padrão 1) e `pageSize` (padrão 20, máximo 50); resposta `{ items, total, page, pageSize }`.
+- **Acesso anônimo:** apenas categorias e as páginas públicas do canal; demais rotas exigem token.
+- **Categorias:** `docker compose exec nestjs-api npm run seed` (idempotente) popula as 10 categorias; a migração cria a tabela.
+
 ## Compile and run the project
 
 ```bash

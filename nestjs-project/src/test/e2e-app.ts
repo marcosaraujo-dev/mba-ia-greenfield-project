@@ -11,7 +11,11 @@ import { MailService } from '../mail/mail.service';
 import { randomUUID } from 'node:crypto';
 import { Channel } from '../channels/entities/channel.entity';
 import { User } from '../users/entities/user.entity';
-import { Video, VideoStatus } from '../videos/entities/video.entity';
+import {
+  Video,
+  VideoStatus,
+  VideoVisibility,
+} from '../videos/entities/video.entity';
 import { generatePublicId } from '../videos/public-id.util';
 import { StorageService } from '../storage/storage.service';
 import { cleanAllTables } from './create-test-data-source';
@@ -113,6 +117,15 @@ export interface SeedVideoOptions {
   /** Quando true grava o objeto original e o thumbnail no storage. */
   withObjects?: boolean;
   sizeBytes?: number;
+  title?: string;
+  description?: string | null;
+  category_id?: string | null;
+  visibility?: VideoVisibility;
+  published_at?: Date | null;
+  custom_thumbnail_key?: string | null;
+  view_count?: number;
+  like_count?: number;
+  comment_count?: number;
 }
 
 /** Insere um vídeo direto no banco (e opcionalmente no storage) para os e2e de leitura. */
@@ -137,7 +150,7 @@ export async function seedVideo(
       id,
       public_id: generatePublicId(),
       channel_id: channel.id,
-      title: 'aula',
+      title: options.title ?? 'aula',
       original_filename: filename,
       content_type: 'video/mp4',
       size_bytes: sizeBytes,
@@ -151,6 +164,14 @@ export async function seedVideo(
       video_codec: ready ? 'h264' : null,
       audio_codec: ready ? 'aac' : null,
       bit_rate: ready ? 120000 : null,
+      description: options.description ?? null,
+      category_id: options.category_id ?? null,
+      visibility: options.visibility ?? VideoVisibility.PUBLIC,
+      published_at: options.published_at ?? null,
+      custom_thumbnail_key: options.custom_thumbnail_key ?? null,
+      view_count: options.view_count ?? 0,
+      like_count: options.like_count ?? 0,
+      comment_count: options.comment_count ?? 0,
     }),
   );
   if (withObjects) {
