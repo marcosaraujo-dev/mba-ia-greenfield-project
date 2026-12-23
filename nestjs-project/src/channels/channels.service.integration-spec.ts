@@ -1,4 +1,5 @@
 import { DataSource, Repository } from 'typeorm';
+import { Category } from '../categories/entities/category.entity';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../auth/entities/verification-token.entity';
 import {
@@ -8,8 +9,16 @@ import {
 import { User } from '../users/entities/user.entity';
 import { ChannelsService } from './channels.service';
 import { Channel } from './entities/channel.entity';
+import { Video } from '../videos/entities/video.entity';
 
-const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken];
+const ALL_ENTITIES = [
+  User,
+  Channel,
+  RefreshToken,
+  VerificationToken,
+  Video,
+  Category,
+];
 
 describe('ChannelsService (integration)', () => {
   let dataSource: DataSource;
@@ -87,6 +96,65 @@ describe('ChannelsService (integration)', () => {
 
       const channels = await channelRepository.find();
       expect(channels).toHaveLength(2);
+    });
+  });
+
+  describe('updateChannel and findByNickname', () => {
+    async function channelOf(email: string): Promise<User> {
+      const user = await userRepository.save(
+        userRepository.create({ email, password: 'hashed' }),
+      );
+      await channelsService.createChannel(user.id, email);
+      return user;
+    }
+
+    it('should persist the edit and release the previous nickname', async () => {
+      const first = await channelOf('primeiro@example.com');
+      const second = await channelOf('segundo@example.com');
+
+      const updated = await channelsService.updateChannel(first.id, {
+        nickname: 'meu_canal',
+        name: 'Meu Canal',
+        description: 'Vídeos de teste',
+      });
+
+      expect(updated).toMatchObject({
+        nickname: 'meu_canal',
+        name: 'Meu Canal',
+        description: 'Vídeos de teste',
+      });
+      const stored = await dataSource
+        .getRepository(Channel)
+        .findOneByOrFail({ user_id: first.id });
+      expect(stored.nickname).toBe('meu_canal');
+
+      // o nickname antigo ('primeiro') fica livre para o outro canal
+      await expect(
+        channelsService.updateChannel(second.id, { nickname: 'primeiro' }),
+      ).resolves.toMatchObject({ nickname: 'primeiro' });
+    });
+
+    it('should reject a nickname owned by another channel', async () => {
+      const first = await channelOf('um@example.com');
+      await channelOf('dois@example.com');
+
+      await expect(
+        channelsService.updateChannel(first.id, { nickname: 'dois' }),
+      ).rejects.toMatchObject({ errorCode: 'NICKNAME_ALREADY_TAKEN' });
+    });
+
+    it('findByNickname should find an existing channel and miss unknown or upper-case nicknames', async () => {
+      await channelOf('visivel@example.com');
+
+      await expect(
+        channelsService.findByNickname('visivel'),
+      ).resolves.toMatchObject({ nickname: 'visivel' });
+      await expect(
+        channelsService.findByNickname('inexistente'),
+      ).rejects.toMatchObject({ errorCode: 'CHANNEL_NOT_FOUND' });
+      await expect(
+        channelsService.findByNickname('VISIVEL'),
+      ).rejects.toMatchObject({ errorCode: 'CHANNEL_NOT_FOUND' });
     });
   });
 });

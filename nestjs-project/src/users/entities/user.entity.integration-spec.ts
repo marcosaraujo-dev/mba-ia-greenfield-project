@@ -1,4 +1,5 @@
 import { DataSource, Repository } from 'typeorm';
+import { Category } from '../../categories/entities/category.entity';
 import { RefreshToken } from '../../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../../auth/entities/verification-token.entity';
 import {
@@ -6,9 +7,17 @@ import {
   createTestDataSource,
 } from '../../test/create-test-data-source';
 import { Channel } from '../../channels/entities/channel.entity';
+import { Video } from '../../videos/entities/video.entity';
 import { User } from './user.entity';
 
-const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken];
+const ALL_ENTITIES = [
+  User,
+  Channel,
+  RefreshToken,
+  VerificationToken,
+  Video,
+  Category,
+];
 
 describe('User entity (integration)', () => {
   let dataSource: DataSource;

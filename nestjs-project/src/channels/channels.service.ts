@@ -1,21 +1,17 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource, QueryFailedError } from 'typeorm';
+import { DataSource } from 'typeorm';
+import {
+  ChannelNotFoundException,
+  NicknameAlreadyTakenException,
+} from '../common/exceptions/domain.exception';
+import { isPgUniqueViolationOnColumn } from '../common/database/pg-errors.util';
 import { appendRandomSuffix, sanitizeNickname } from './nickname.util';
+import { ChannelDetailDto, toChannelDetail } from './dto/channel-detail.dto';
+import { UpdateChannelDto } from './dto/update-channel.dto';
 import { Channel } from './entities/channel.entity';
 
-const PG_UNIQUE_VIOLATION = '23505';
 const NICKNAME_COLUMN = 'nickname';
 const MAX_RETRIES = 5;
-
-function isPgUniqueViolationOnColumn(err: unknown, column: string): boolean {
-  if (!(err instanceof QueryFailedError)) return false;
-  const e = err as any;
-  return (
-    e.code === PG_UNIQUE_VIOLATION &&
-    typeof e.detail === 'string' &&
-    e.detail.includes(column)
-  );
-}
 
 @Injectable()
 export class ChannelsService {
@@ -58,5 +54,49 @@ export class ChannelsService {
         'Nickname conflict could not be resolved after max retries',
       );
     });
+  }
+
+  async updateChannel(
+    userId: string,
+    dto: UpdateChannelDto,
+  ): Promise<ChannelDetailDto> {
+    const repository = this.dataSource.getRepository(Channel);
+    const channel = await repository.findOne({ where: { user_id: userId } });
+    if (!channel) throw new ChannelNotFoundException();
+
+    if (dto.nickname !== undefined && dto.nickname !== channel.nickname) {
+      await this.assertNicknameFree(dto.nickname);
+      channel.nickname = dto.nickname;
+    }
+    if (dto.name !== undefined) channel.name = dto.name;
+    if (dto.description !== undefined) channel.description = dto.description;
+
+    try {
+      return toChannelDetail(await repository.save(channel));
+    } catch (err) {
+      if (isPgUniqueViolationOnColumn(err, NICKNAME_COLUMN)) {
+        throw new NicknameAlreadyTakenException();
+      }
+      throw err;
+    }
+  }
+
+  async findByNickname(nickname: string): Promise<ChannelDetailDto> {
+    return toChannelDetail(await this.findEntityByNickname(nickname));
+  }
+
+  async findEntityByNickname(nickname: string): Promise<Channel> {
+    const channel = await this.dataSource
+      .getRepository(Channel)
+      .findOne({ where: { nickname } });
+    if (!channel) throw new ChannelNotFoundException();
+    return channel;
+  }
+
+  private async assertNicknameFree(nickname: string): Promise<void> {
+    const taken = await this.dataSource
+      .getRepository(Channel)
+      .exists({ where: { nickname } });
+    if (taken) throw new NicknameAlreadyTakenException();
   }
 }
