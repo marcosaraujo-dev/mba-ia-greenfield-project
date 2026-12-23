@@ -13,6 +13,8 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **Redis:** `docker compose exec redis redis-cli ping` — expect `PONG`
+- **MinIO:** `docker compose exec minio curl -f http://localhost:9000/minio/health/live` — expect exit code 0
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -34,6 +36,10 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `redis` — Redis 7, video processing queue (no published port)
+- `minio` — object storage (S3 API), ports `9000` (API) and `9001` (console)
+- `mailpit` — SMTP sink, ports `1025` (SMTP) and `8025` (UI)
+- `worker` — video processing consumer (`npm run start:worker`); not an infrastructure service, but it has no Compose profile, so `docker compose up -d` also starts it (see "Video Upload and Processing")
 
 All verification and teardown commands run on the **host machine**:
 
@@ -122,6 +128,8 @@ These settings are required in `package.json` (jest config) and `test/jest-e2e.j
 - `setupFiles: ["dotenv/config"]` — without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
 
+- `forceExit: true` (also in `test/jest-e2e.json`) — the native module `@css-inline/css-inline`, loaded by the `@nestjs-modules/mailer` Handlebars adapter, leaves a `CustomGC` handle open, so any suite importing `MailModule` keeps Jest alive after the run. It is a third-party handle that cannot be closed from a test; do not remove this option unless the mailer dependency changes.
+
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
 
 ## Environment File Conventions
@@ -148,6 +156,18 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+
+## Video Upload and Processing (Phase 03)
+
+- **Direct upload (multipart, up to 10 GiB):** `POST /videos` (`filename`, `contentType` starting with `video/`, `sizeBytes`) creates the **draft** and opens the multipart upload in the storage (`storage_key = videos/{id}/original`); it answers `publicId`, `partSize` and `totalParts`. The client sends each part straight to the storage via presigned PUT URLs from `POST /videos/:publicId/upload/part-urls`; the API never receives the bytes. `GET /videos/:publicId/upload` lists the stored parts (resume), `POST .../upload/complete` closes the upload (`202`) and `DELETE .../upload` aborts it and removes the draft. Limits come from `videos.config.ts` (`VIDEO_MAX_SIZE_BYTES` = 10 GiB, `VIDEO_PART_SIZE_BYTES` = 64 MiB, `VIDEO_URL_EXPIRATION_SECONDS` = 3600).
+- **Status cycle:** `draft` → `processing` → `ready` | `error` (`VideoStatus`). `complete` verifies the parts and the stored size, sets `processing` **before** enqueueing (the worker never sees a `draft`), and reverts to `draft` with `503 VIDEO_ENQUEUE_FAILED` if the enqueue fails. A size mismatch sets `error` with `error_reason = SIZE_MISMATCH` (`422 VIDEO_SIZE_MISMATCH`). Abandoned uploads are not cleaned automatically.
+- **Queue and worker:** BullMQ on Redis, queue `video-processing`, job id `process-video-<videoId>`, 3 attempts with exponential backoff (5 s) (`queue.module.ts`, `video-processing.constants.ts`). `VideoProcessor` is registered only in `WorkerModule`, so the API never consumes the queue. On the last failed attempt it sets `error` with `error_reason` `MEDIA_PROBE_FAILED`, `NO_VIDEO_STREAM` or `THUMBNAIL_FAILED`.
+- **Media processing (`src/media`):** the worker reads the original through an **internal** presigned URL and runs `ffprobe` (duration, width/height, codecs, bit rate) and `ffmpeg` (one JPEG frame at `min(5 s, duration / 2)`, max width 640, stored as `videos/{id}/thumbnail.jpg`). `ffmpeg` comes from `Dockerfile.dev`; do not run these tools on the host.
+- **Storage (`src/storage`):** S3 API (MinIO) with two clients — internal (`STORAGE_ENDPOINT`, used by API and worker) and public (`STORAGE_PUBLIC_ENDPOINT`, signs the URLs handed to the client). The public endpoint is the **only** place where `localhost` is correct (`http://localhost:9000`), because the browser/client is outside Docker.
+- **Single URL:** each video is addressed by `public_id` (8 random bytes in base64url, unique column), never by the UUID: `/videos/:publicId/...`.
+- **Streaming and download:** `GET /videos/:publicId/stream` and `/download` return `{ url, expiresAt }` (presigned, owner-only, `409 VIDEO_NOT_READY` unless `ready`). The storage serves the bytes, with `Range` support (`206`); the API does not proxy. Download adds `Content-Disposition: attachment` built from `original_filename` (`content-disposition.util.ts`, RFC 6266/5987).
+- **Compose hosts:** `db`, `redis`, `minio` (API `http://minio:9000`, console `9001`), `worker`. Never `localhost` for these (see Docker Networking), except the public storage endpoint above.
+- **Worker lifecycle:** it is the `worker` Compose service (`npm run start:worker`, same image and volume as `nestjs-api`), so `docker compose up -d` starts it. Start: `docker compose up -d worker`; stop: `docker compose stop worker`; logs: `docker compose logs -f worker`. It runs **without watch** — restart it after changing worker code (`docker compose restart worker`). Without it, videos stay in `processing`.
 
 ## Video and Channel Management (Phase 04)
 
